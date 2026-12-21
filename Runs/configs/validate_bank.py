@@ -274,7 +274,7 @@ def make_plot(out_path, ff, mismatches, mm_target, inj_data, bank_data, all_keys
         if xk in bank_data and yk in bank_data:
             ax_obj.scatter(
                 bank_data[xk], bank_data[yk],
-                marker="*", s=160, color="#ffffff", edgecolors="#000000",
+                marker="*", s=50, color="#ffffff", edgecolors="#000000",
                 linewidths=0.9, zorder=5, label=f"Templates ({n_templates})",
             )
         cbar = fig.colorbar(sc, ax=ax_obj, pad=0.02, extend=extend_mode)
