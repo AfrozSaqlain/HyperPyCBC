@@ -1,1 +1,5 @@
+.vscode/
 tmp/
+docs/
+*.hdf
+__pycache__/
