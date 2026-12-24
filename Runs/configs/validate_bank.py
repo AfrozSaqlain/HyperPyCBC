@@ -83,6 +83,15 @@ def parse_args():
         "--output-plot", default="banksim_results.png",
         help="Output image file path (PNG/PDF) for diagnostic plots.",
     )
+    parser.add_argument(
+        "--output-worst-plot", default=None,
+        help="Output image path for the lowest-FF waveform comparison figure "
+             "(defaults to <output-plot stem>_worst.png).",
+    )
+    parser.add_argument(
+        "--n-worst", type=int, default=3,
+        help="Number of lowest-FF injections to show in the diagnostic comparison figure (default: 3).",
+    )
     pycbc.psd.insert_psd_option_group(parser)
     return parser.parse_args()
 
@@ -102,6 +111,7 @@ class FastMatcher:
         self.delta_f = 1.0 / args.buffer_length
         self.delta_t = 1.0 / args.sample_rate
         tlen = int(round(args.buffer_length * args.sample_rate))
+        self.tlen = tlen
         self.flen = tlen // 2 + 1
         self.kmin = int(round(self.f_lower * args.buffer_length))
         nyquist = (self.flen - 1) * self.delta_f
@@ -111,6 +121,7 @@ class FastMatcher:
             raise ValueError(
                 f"Invalid frequency band [{self.f_lower}, {f_max}] Hz for df={self.delta_f} Hz."
             )
+        self.freqs = np.arange(self.kmin, self.kmax, dtype=np.float64) * self.delta_f
 
         psd = pycbc.psd.from_cli(args, self.flen, self.delta_f, self.f_lower)
         psd_slice = psd[self.kmin:self.kmax].numpy()
@@ -164,6 +175,24 @@ class FastMatcher:
         pycbc.filter.correlate(h_inj, h_tmpl, self.qtilde_view)
         self.ifft.execute()
         return float(np.abs(self.q.numpy()).max() * 4.0 * self.delta_f)
+
+    def match_details(self, h_inj, h_tmpl):
+        """Return (match, dt_shift_sec, phi_rad) aligning h_tmpl onto h_inj."""
+        pycbc.filter.correlate(h_inj, h_tmpl, self.qtilde_view)
+        self.ifft.execute()
+        qa = self.q.numpy()
+        idx = int(np.argmax(np.abs(qa)))
+        shift_idx = idx if idx < self.tlen // 2 else idx - self.tlen
+        dt_shift = shift_idx * self.delta_t
+        phi_rad = float(np.angle(qa[idx]))
+        match_val = float(np.abs(qa[idx]) * 4.0 * self.delta_f)
+        return match_val, dt_shift, phi_rad
+
+    def to_whitened_td(self, h_whitened):
+        """Convert a unit-norm whitened FD slice (kmin:kmax) to a real TD series."""
+        spec = np.zeros(self.flen, dtype=np.complex128)
+        spec[self.kmin:self.kmax] = h_whitened.numpy()
+        return np.fft.irfft(spec, n=self.tlen) / self.delta_t
 
 
 def load_bank(bank_file):
@@ -337,6 +366,185 @@ def make_plot(out_path, ff, mismatches, mm_target, inj_data, bank_data, all_keys
     plt.close(fig)
 
 
+def make_worst_match_plot(
+    out_path, matcher, worst_indices, ff, best_idx,
+    inj_data, templates, inj_wfs_by_idx, bank_wfs_by_orig_idx, all_keys, mm_target,
+):
+    """Build an N_worst x 3 diagnostic figure explaining why FF is low.
+
+    Columns:
+      1. Aligned whitened time-domain waveforms (and residual).
+      2. Whitened frequency-domain amplitude spectra (log-log).
+      3. Cumulative inner-product overlap vs frequency (highlighting where FF is lost).
+    """
+    n_rows = len(worst_indices)
+    if n_rows == 0:
+        return
+
+    fig, axes = plt.subplots(n_rows, 3, figsize=(13.6, 3.6 * n_rows), squeeze=False)
+    freqs = matcher.freqs
+    df = matcher.delta_f
+    dt = matcher.delta_t
+
+    print("\n=== Worst-Match Waveform Diagnostics ===")
+    for row, idx in enumerate(worst_indices):
+        ti = int(best_idx[idx])
+        h_inj = inj_wfs_by_idx[idx]
+        h_tmpl = bank_wfs_by_orig_idx[ti]
+        m_val, dt_shift, phi_rad = matcher.match_details(h_inj, h_tmpl)
+
+        # Align template FD spectrum onto injection using exact correlate+IFFT signs:
+        #   Re(sum h_inj * conj(h_tmpl) * exp(i(-2*pi*f*dt_shift + phi_rad))) == m_val
+        phase_factor = np.exp(1j * (2.0 * np.pi * freqs * dt_shift - phi_rad))
+        h_tmpl_aligned_fd = h_tmpl.numpy() * phase_factor
+        h_inj_fd = h_inj.numpy()
+
+        # Verify numerical alignment accuracy
+        recon = 4.0 * df * np.real(np.sum(h_inj_fd * np.conj(h_tmpl_aligned_fd)))
+        # Convert aligned whitened spectra to time domain (circularly centered at injection peak)
+        td_inj = matcher.to_whitened_td(h_inj)
+        spec_t = np.zeros(matcher.flen, dtype=np.complex128)
+        spec_t[matcher.kmin:matcher.kmax] = h_tmpl_aligned_fd
+        td_tmpl = np.fft.irfft(spec_t, n=matcher.tlen) / dt
+
+        # Center both around the injection peak with circular roll
+        peak_i = int(np.argmax(np.abs(td_inj)))
+        center = matcher.tlen // 2
+        roll = center - peak_i
+        td_inj = np.roll(td_inj, roll)
+        td_tmpl = np.roll(td_tmpl, roll)
+        t_axis = (np.arange(matcher.tlen) - center) * dt
+
+        # Adaptive zoom covering 1% .. 99% of injection whitened energy (plus margin)
+        energy_td = np.cumsum(td_inj ** 2)
+        energy_td /= energy_td[-1]
+        i_lo = int(np.searchsorted(energy_td, 0.01))
+        i_hi = int(np.searchsorted(energy_td, 0.99))
+        pad = max(int(0.02 / dt), int(0.25 * (i_hi - i_lo)))
+        t_lo = max(t_axis[0], t_axis[max(0, i_lo - pad)])
+        t_hi = min(t_axis[-1], t_axis[min(matcher.tlen - 1, i_hi + pad)])
+        if t_hi - t_lo < 0.12:
+            t_lo, t_hi = -0.06, 0.06
+        if t_hi - t_lo > 0.50:
+            t_lo, t_hi = -0.25, 0.25
+
+        # Normalize TD display by injection peak for clean visual comparison
+        scale = max(float(np.max(np.abs(td_inj))), 1e-30)
+        td_inj_n = td_inj / scale
+        td_tmpl_n = td_tmpl / scale
+        td_res_n = td_inj_n - td_tmpl_n
+
+        # Build LaTeX parameter comparison bar (no '#', bold rank)
+        tp = templates[ti]
+        latex_names = {
+            "mass1": r"$m_1$",
+            "mass2": r"$m_2$",
+            "q": r"$q$",
+            "tau0": r"$\tau_0$",
+            "mchirp": r"$\mathcal{M}_c$",
+            "h_hyp": r"$H_{\mathrm{hyp}}$",
+            "j_hyp": r"$j_{\mathrm{hyp}}$",
+        }
+        show_keys = [k for k in ["mass1", "mass2", "q", "tau0", "mchirp", "h_hyp", "j_hyp"] if k in inj_data and k in tp]
+        if not show_keys:
+            show_keys = [k for k in all_keys if k in tp][:6]
+        inj_str = ", ".join(f"{latex_names.get(k, k)}={inj_data[k][idx]:.3g}" for k in show_keys)
+        tmp_str = ", ".join(f"{latex_names.get(k, k)}={float(tp[k]):.3g}" for k in show_keys)
+        f_pk_inj = float(freqs[int(np.argmax(np.abs(h_inj_fd)))])
+        f_pk_tmp = float(freqs[int(np.argmax(np.abs(h_tmpl_aligned_fd)))])
+
+        # Cumulative overlap vs ideal cumulative self-norm
+        c_ideal = np.cumsum(4.0 * df * (np.abs(h_inj_fd) ** 2))
+        c_overlap = np.cumsum(4.0 * df * np.real(h_inj_fd * np.conj(h_tmpl_aligned_fd)))
+        c_loss = c_ideal - c_overlap
+        total_loss = max(float(c_loss[-1]), 1e-12)
+        f_loss_50 = float(freqs[int(np.searchsorted(c_loss, 0.5 * total_loss))])
+        f_loss_90 = float(freqs[int(np.searchsorted(c_loss, 0.9 * total_loss))])
+
+        print(
+            f"  {row+1}. FF={m_val:.5f} (recon={recon:.5f}, mismatch={1-m_val:.5f}) | "
+            f"f_peak: inj={f_pk_inj:.1f} Hz vs tmpl={f_pk_tmp:.1f} Hz | "
+            f"50%/90% loss reached by {f_loss_50:.1f}/{f_loss_90:.1f} Hz | "
+            f"shift={dt_shift*1e3:+.2f} ms, phi={phi_rad:+.2f} rad"
+        )
+
+        # ---- Column 1: Aligned whitened time-domain overlay ----
+        ax = axes[row, 0]
+        ax.plot(t_axis, td_inj_n, color="#126782", lw=1.4, label="Injection (whitened)")
+        ax.plot(t_axis, td_tmpl_n, color="#cc541e", lw=1.2, ls="--", label=f"Template {ti} (aligned)")
+        ax.plot(t_axis, td_res_n, color="#6c757d", lw=0.8, alpha=0.65, label=r"Residual ($h_{\mathrm{inj}} - h_{\mathrm{tmpl}}$)")
+        ax.set_xlim(t_lo, t_hi)
+        ax.set_xlabel("Time from injection peak (s)")
+        ax.set_ylabel("Normalized whitened strain")
+        ax.set_title(
+            rf"Rank {row+1} — TD Aligned ($\mathrm{{FF}}={m_val:.4f}$, $\Delta t={dt_shift*1e3:+.1f}\,\mathrm{{ms}}$)",
+            fontsize=9.5, fontweight="bold", pad=6,
+        )
+        ax.grid(alpha=0.22)
+        ax.legend(loc="upper right", fontsize=7.2, frameon=True)
+
+        # ---- Column 2: Whitened FD amplitude spectrum (log-log) ----
+        ax = axes[row, 1]
+        a_inj = np.abs(h_inj_fd)
+        a_tmp = np.abs(h_tmpl_aligned_fd)
+        ax.loglog(freqs, a_inj, color="#126782", lw=1.4, label=rf"Injection ($f_{{\mathrm{{peak}}}}={f_pk_inj:.0f}$ Hz)")
+        ax.loglog(freqs, a_tmp, color="#cc541e", lw=1.2, ls="--", label=rf"Template {ti} ($f_{{\mathrm{{peak}}}}={f_pk_tmp:.0f}$ Hz)")
+        ax.set_xlim(freqs[0], freqs[-1])
+        y_top = max(float(a_inj.max()), float(a_tmp.max())) * 2.0
+        y_bot = y_top * 1e-4
+        ax.set_ylim(y_bot, y_top)
+        ax.set_xlabel("Frequency (Hz)")
+        ax.set_ylabel(r"$|\hat{h}(f)|$ (whitened, unit-norm)")
+        ax.set_title("Whitened Amplitude Spectrum", fontsize=9.5, fontweight="bold", pad=6)
+        ax.grid(which="both", alpha=0.22)
+        ax.legend(loc="lower left", fontsize=7.2, frameon=True)
+
+        # ---- Column 3: Cumulative overlap vs frequency ----
+        ax = axes[row, 2]
+        ax.plot(freqs, c_ideal, color="#222222", lw=1.2, ls=":", label=r"Ideal self-overlap ($1.0$)")
+        ax.plot(freqs, c_overlap, color="#126782", lw=1.6, label=rf"Aligned overlap ($\mathrm{{FF}}={m_val:.4f}$)")
+        ax.fill_between(freqs, c_overlap, c_ideal, color="#c1121f", alpha=0.14,
+                        label=rf"Mismatch loss ($1-\mathrm{{FF}}={1-m_val:.4f}$)")
+        ax.axvline(f_loss_50, color="#c1121f", ls="--", lw=1.1,
+                   label=rf"$50\%$ loss by ${f_loss_50:.0f}$ Hz")
+        ax.axhline(mm_target, color="#6c757d", ls="-.", lw=0.9, alpha=0.7)
+        ax.set_xscale("log")
+        ax.set_xlim(freqs[0], freqs[-1])
+        ax.set_ylim(-0.02, 1.05)
+        ax.set_xlabel("Frequency (Hz)")
+        ax.set_ylabel("Cumulative overlap")
+        ax.set_title(
+            rf"Where Match Is Lost ($90\%$ by ${f_loss_90:.0f}\,\mathrm{{Hz}}$)",
+            fontsize=9.5, fontweight="bold", pad=6,
+        )
+        ax.grid(which="both", alpha=0.22)
+        ax.legend(loc="lower right", fontsize=7.0, frameon=True)
+
+        # Store row header to place cleanly above each row
+        axes[row, 1]._row_label = (
+            f"Rank {row+1}  ({inj_str})   vs.   Template {ti}  ({tmp_str})"
+        )
+
+    fig.suptitle(
+        rf"Worst {n_rows} Injection Diagnostics (Target $\mathrm{{MM}} = {mm_target:.2f}$)",
+        fontsize=13.2, fontweight="bold", y=0.995,
+    )
+    fig.subplots_adjust(
+        left=0.06, right=0.985, top=0.895, bottom=0.06,
+        wspace=0.26, hspace=0.58,
+    )
+    for row in range(n_rows):
+        bbox = axes[row, 1].get_position()
+        fig.text(
+            0.52, bbox.y1 + 0.042,
+            axes[row, 1]._row_label,
+            ha="center", va="bottom", fontsize=8.4, fontweight="bold", color="#1d3557",
+            bbox=dict(boxstyle="round,pad=0.30", fc="#eef6f9", ec="#b9d6e0"),
+        )
+    fig.savefig(out_path, dpi=180, bbox_inches="tight")
+    plt.close(fig)
+
+
 def main():
     args = parse_args()
 
@@ -387,10 +595,13 @@ def main():
     print("Generating whitened bank templates...")
     bank_wfs = []
     valid_bank_indices = []
+    bank_wfs_by_orig_idx = {}
     for i, tp in enumerate(templates):
         try:
-            bank_wfs.append(matcher.generate_whitened(tp))
+            wf_i = matcher.generate_whitened(tp)
+            bank_wfs.append(wf_i)
             valid_bank_indices.append(i)
+            bank_wfs_by_orig_idx[i] = wf_i
         except Exception as exc:
             print(f"  [WARN] Skipping bank template {i}: {exc}")
     if not bank_wfs:
@@ -517,10 +728,31 @@ def main():
     else:
         print("\nVerdict: UNDER-COVERED — lower tolerance / tighten placement and continue populating via pycbc_brute_bank --input-file.")
 
-    # Plot
+    # Plot main summary + separate worst-match diagnostic figure
     make_plot(args.output_plot, ff, mismatches, mm_target, inj_data, bank_data_valid, all_keys)
     print(f"\nSaved HDF5 results : {args.output_hdf}")
     print(f"Saved diagnostic   : {args.output_plot}")
+
+    if args.n_worst > 0:
+        if args.output_worst_plot is not None:
+            worst_plot_path = args.output_worst_plot
+        else:
+            stem, ext = os.path.splitext(args.output_plot)
+            worst_plot_path = f"{stem}_worst{ext or '.png'}"
+        worst_k = np.argsort(ff)[:min(args.n_worst, len(ff))]
+        # Regenerate whitened FD arrays only for the top n_worst injections (low RAM)
+        inj_wfs_by_idx = {}
+        for idx in worst_k:
+            p = dict(static_args) if static_args is not None else {}
+            for k in all_keys:
+                p[k] = float(inj_data[k][idx])
+            inj_wfs_by_idx[int(idx)] = matcher.generate_whitened(p)
+        make_worst_match_plot(
+            worst_plot_path, matcher, [int(i) for i in worst_k],
+            ff, best_idx, inj_data, templates,
+            inj_wfs_by_idx, bank_wfs_by_orig_idx, all_keys, mm_target,
+        )
+        print(f"Saved worst-match  : {worst_plot_path}")
 
 
 if __name__ == "__main__":
