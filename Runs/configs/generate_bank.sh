@@ -27,7 +27,7 @@ pycbc_brute_bank \
     --input-config "$INPUT_CONFIG" \
     --output-file "$OUTPUT_FILE" \
     --minimal-match "$MINIMAL_MATCH" \
-    --tolerance 0.05 \
+    --tolerance 0.005 \
     --asd-file "/Users/safroz/projects/Antiglitch/Notebooks/Production/PSD Files/o4b_h1_ref.txt" \
     --low-frequency-cutoff 20.0 \
     --sample-rate 2048 \

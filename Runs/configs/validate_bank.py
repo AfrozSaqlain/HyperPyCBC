@@ -90,7 +90,8 @@ def parse_args():
     )
     parser.add_argument(
         "--n-worst", type=int, default=3,
-        help="Number of lowest-FF injections to show in the diagnostic comparison figure (default: 3).",
+        help="Maximum number of below-MM injections (FF < target MM) to show in the "
+             "diagnostic comparison figure (default: 3). Skipped if no injection falls below MM.",
     )
     pycbc.psd.insert_psd_option_group(parser)
     return parser.parse_args()
@@ -381,7 +382,8 @@ def make_worst_match_plot(
     if n_rows == 0:
         return
 
-    fig, axes = plt.subplots(n_rows, 3, figsize=(13.6, 3.6 * n_rows), squeeze=False)
+    fig_h = 3.6 * n_rows + 0.6
+    fig, axes = plt.subplots(n_rows, 3, figsize=(13.6, fig_h), squeeze=False)
     freqs = matcher.freqs
     df = matcher.delta_f
     dt = matcher.delta_t
@@ -453,18 +455,20 @@ def make_worst_match_plot(
         f_pk_inj = float(freqs[int(np.argmax(np.abs(h_inj_fd)))])
         f_pk_tmp = float(freqs[int(np.argmax(np.abs(h_tmpl_aligned_fd)))])
 
-        # Cumulative overlap vs ideal cumulative self-norm
+        # Cumulative overlap vs ideal cumulative self-norm + amp/phase decomposition
         c_ideal = np.cumsum(4.0 * df * (np.abs(h_inj_fd) ** 2))
         c_overlap = np.cumsum(4.0 * df * np.real(h_inj_fd * np.conj(h_tmpl_aligned_fd)))
-        c_loss = c_ideal - c_overlap
-        total_loss = max(float(c_loss[-1]), 1e-12)
-        f_loss_50 = float(freqs[int(np.searchsorted(c_loss, 0.5 * total_loss))])
-        f_loss_90 = float(freqs[int(np.searchsorted(c_loss, 0.9 * total_loss))])
+        total_loss = max(1.0 - m_val, 1e-12)
+        m_amp = float(4.0 * df * np.sum(np.abs(h_inj_fd) * np.abs(h_tmpl_aligned_fd)))
+        amp_loss = 1.0 - m_amp
+        phase_loss = m_amp - m_val
+        amp_pct = 100.0 * amp_loss / total_loss
+        phase_pct = 100.0 * phase_loss / total_loss
 
         print(
             f"  {row+1}. FF={m_val:.5f} (recon={recon:.5f}, mismatch={1-m_val:.5f}) | "
+            f"amp_loss={amp_loss:.5f} ({amp_pct:.1f}%), phase_loss={phase_loss:.5f} ({phase_pct:.1f}%) | "
             f"f_peak: inj={f_pk_inj:.1f} Hz vs tmpl={f_pk_tmp:.1f} Hz | "
-            f"50%/90% loss reached by {f_loss_50:.1f}/{f_loss_90:.1f} Hz | "
             f"shift={dt_shift*1e3:+.2f} ms, phi={phi_rad:+.2f} rad"
         )
 
@@ -499,14 +503,20 @@ def make_worst_match_plot(
         ax.grid(which="both", alpha=0.22)
         ax.legend(loc="lower left", fontsize=7.2, frameon=True)
 
-        # ---- Column 3: Cumulative overlap vs frequency ----
+        # ---- Column 3: Cumulative overlap vs frequency (signed gap, no non-monotonic percentile bug) ----
         ax = axes[row, 2]
         ax.plot(freqs, c_ideal, color="#222222", lw=1.2, ls=":", label=r"Ideal self-overlap ($1.0$)")
         ax.plot(freqs, c_overlap, color="#126782", lw=1.6, label=rf"Aligned overlap ($\mathrm{{FF}}={m_val:.4f}$)")
-        ax.fill_between(freqs, c_overlap, c_ideal, color="#c1121f", alpha=0.14,
-                        label=rf"Mismatch loss ($1-\mathrm{{FF}}={1-m_val:.4f}$)")
-        ax.axvline(f_loss_50, color="#c1121f", ls="--", lw=1.1,
-                   label=rf"$50\%$ loss by ${f_loss_50:.0f}$ Hz")
+        ax.fill_between(
+            freqs, c_overlap, c_ideal, where=(c_ideal >= c_overlap),
+            interpolate=True, color="#c1121f", alpha=0.16,
+            label=r"Deficit ($\mathrm{inj} > \mathrm{tmpl}$)",
+        )
+        ax.fill_between(
+            freqs, c_overlap, c_ideal, where=(c_ideal < c_overlap),
+            interpolate=True, color="#2a9d8f", alpha=0.18,
+            label=r"Excess ($\mathrm{tmpl} > \mathrm{inj}$)",
+        )
         ax.axhline(mm_target, color="#6c757d", ls="-.", lw=0.9, alpha=0.7)
         ax.set_xscale("log")
         ax.set_xlim(freqs[0], freqs[-1])
@@ -514,29 +524,35 @@ def make_worst_match_plot(
         ax.set_xlabel("Frequency (Hz)")
         ax.set_ylabel("Cumulative overlap")
         ax.set_title(
-            rf"Where Match Is Lost ($90\%$ by ${f_loss_90:.0f}\,\mathrm{{Hz}}$)",
+            rf"Cumulative Overlap (Amp: ${amp_pct:.0f}\%$, Phase: ${phase_pct:.0f}\%$)",
             fontsize=9.5, fontweight="bold", pad=6,
         )
         ax.grid(which="both", alpha=0.22)
-        ax.legend(loc="lower right", fontsize=7.0, frameon=True)
+        ax.legend(loc="lower right", fontsize=6.9, frameon=True)
 
         # Store row header to place cleanly above each row
         axes[row, 1]._row_label = (
             f"Rank {row+1}  ({inj_str})   vs.   Template {ti}  ({tmp_str})"
         )
 
+    noun = "Injection" if n_rows == 1 else "Injections"
+    mm_label = f"{mm_target:.2f}" if np.isclose(mm_target, round(mm_target, 2)) else f"{mm_target:g}"
     fig.suptitle(
-        rf"Worst {n_rows} Injection Diagnostics (Target $\mathrm{{MM}} = {mm_target:.2f}$)",
-        fontsize=13.2, fontweight="bold", y=0.995,
+        rf"Below-MM Diagnostic: Worst {n_rows} {noun} ($\mathrm{{FF}} < {mm_label}$)",
+        fontsize=13.2, fontweight="bold", y=(fig_h - 0.12) / fig_h,
     )
+    # Use inch-based margins so spacing stays consistent for 1, 2, or more rows
+    top_margin = (fig_h - 1.05) / fig_h
+    bottom_margin = 0.62 / fig_h
+    banner_offset = 0.36 / fig_h
     fig.subplots_adjust(
-        left=0.06, right=0.985, top=0.895, bottom=0.06,
-        wspace=0.26, hspace=0.58,
+        left=0.06, right=0.985, top=top_margin, bottom=bottom_margin,
+        wspace=0.26, hspace=0.58 if n_rows > 1 else 0.0,
     )
     for row in range(n_rows):
         bbox = axes[row, 1].get_position()
         fig.text(
-            0.52, bbox.y1 + 0.042,
+            0.52, bbox.y1 + banner_offset,
             axes[row, 1]._row_label,
             ha="center", va="bottom", fontsize=8.4, fontweight="bold", color="#1d3557",
             bbox=dict(boxstyle="round,pad=0.30", fc="#eef6f9", ec="#b9d6e0"),
@@ -734,25 +750,31 @@ def main():
     print(f"Saved diagnostic   : {args.output_plot}")
 
     if args.n_worst > 0:
-        if args.output_worst_plot is not None:
-            worst_plot_path = args.output_worst_plot
+        below_idx = np.where(ff < mm_target)[0]
+        if below_idx.size == 0:
+            mm_label = f"{mm_target:.2f}" if np.isclose(mm_target, round(mm_target, 2)) else f"{mm_target:g}"
+            print(f"Skipping worst-match plot : 0 injections fell below MM={mm_label}.")
         else:
-            stem, ext = os.path.splitext(args.output_plot)
-            worst_plot_path = f"{stem}_worst{ext or '.png'}"
-        worst_k = np.argsort(ff)[:min(args.n_worst, len(ff))]
-        # Regenerate whitened FD arrays only for the top n_worst injections (low RAM)
-        inj_wfs_by_idx = {}
-        for idx in worst_k:
-            p = dict(static_args) if static_args is not None else {}
-            for k in all_keys:
-                p[k] = float(inj_data[k][idx])
-            inj_wfs_by_idx[int(idx)] = matcher.generate_whitened(p)
-        make_worst_match_plot(
-            worst_plot_path, matcher, [int(i) for i in worst_k],
-            ff, best_idx, inj_data, templates,
-            inj_wfs_by_idx, bank_wfs_by_orig_idx, all_keys, mm_target,
-        )
-        print(f"Saved worst-match  : {worst_plot_path}")
+            if args.output_worst_plot is not None:
+                worst_plot_path = args.output_worst_plot
+            else:
+                stem, ext = os.path.splitext(args.output_plot)
+                worst_plot_path = f"{stem}_worst{ext or '.png'}"
+            below_sorted = below_idx[np.argsort(ff[below_idx])]
+            worst_k = below_sorted[:args.n_worst]
+            # Regenerate whitened FD arrays only for the plotted below-MM injections (low RAM)
+            inj_wfs_by_idx = {}
+            for idx in worst_k:
+                p = dict(static_args) if static_args is not None else {}
+                for k in all_keys:
+                    p[k] = float(inj_data[k][idx])
+                inj_wfs_by_idx[int(idx)] = matcher.generate_whitened(p)
+            make_worst_match_plot(
+                worst_plot_path, matcher, [int(i) for i in worst_k],
+                ff, best_idx, inj_data, templates,
+                inj_wfs_by_idx, bank_wfs_by_orig_idx, all_keys, mm_target,
+            )
+            print(f"Saved worst-match  : {worst_plot_path} ({len(worst_k)}/{below_idx.size} below-MM injections)")
 
 
 if __name__ == "__main__":
