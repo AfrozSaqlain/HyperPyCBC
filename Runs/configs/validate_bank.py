@@ -230,15 +230,34 @@ def pick_plot_axes(variable_args, bank_data):
 
 def make_plot(out_path, ff, mismatches, mm_target, inj_data, bank_data, all_keys):
     """Build a 1x3 plot (2D banks) or 2x3 plot (higher-D / mass-varying banks)."""
+    latex_names = {
+        "mass1": r"$m_1$",
+        "mass2": r"$m_2$",
+        "q": r"$q$",
+        "tau0": r"$\tau_0$",
+        "mchirp": r"$\mathcal{M}_c$",
+        "h_hyp": r"$H_{\mathrm{hyp}}$",
+        "j_hyp": r"$j_{\mathrm{hyp}}$",
+    }
+    latex_axis = {
+        "mass1": r"$m_1\ (M_\odot)$",
+        "mass2": r"$m_2\ (M_\odot)$",
+        "q": r"$q$",
+        "tau0": r"$\tau_0\ (\mathrm{s})$",
+        "mchirp": r"$\mathcal{M}_c\ (M_\odot)$",
+        "h_hyp": r"$H_{\mathrm{hyp}}$",
+        "j_hyp": r"$j_{\mathrm{hyp}}$",
+    }
+
     extra_panels = []
     if all(k in inj_data for k in ("tau0", "q")):
-        extra_panels.append(("scatter2d", "tau0", "q", "Effectualness in (tau0, q)"))
+        extra_panels.append(("scatter2d", "tau0", "q", rf"Effectualness in ({latex_names['tau0']}, {latex_names['q']})"))
     if all(k in inj_data for k in ("mass1", "mass2")):
-        extra_panels.append(("scatter2d", "mass1", "mass2", "Effectualness in (mass1, mass2)"))
+        extra_panels.append(("scatter2d", "mass1", "mass2", rf"Effectualness in ({latex_names['mass1']}, {latex_names['mass2']})"))
     if "mchirp" in inj_data:
-        extra_panels.append(("scatter1d", "mchirp", None, "FF vs Chirp Mass"))
+        extra_panels.append(("scatter1d", "mchirp", None, rf"$\mathrm{{FF}}$ vs {latex_names['mchirp']}"))
     elif "mass1" in inj_data and "mass2" in inj_data:
-        extra_panels.append(("scatter1d_mtot", None, None, "FF vs Total Mass"))
+        extra_panels.append(("scatter1d_mtot", None, None, r"$\mathrm{FF}$ vs Total Mass"))
 
     n_rows = 2 if extra_panels else 1
     fig, axes = plt.subplots(
@@ -248,6 +267,7 @@ def make_plot(out_path, ff, mismatches, mm_target, inj_data, bank_data, all_keys
     n_templates = len(next(iter(bank_data.values())))
     below = ff < mm_target
     frac_below = float(np.mean(below)) * 100.0
+    mm_label = f"{mm_target:.2f}" if np.isclose(mm_target, round(mm_target, 2)) else f"{mm_target:g}"
     # Prevent extreme outliers from flattening color contrast across [MM-0.03, 1.0]
     vmin = max(0.0, min(float(np.percentile(ff, 2)), mm_target - 0.03))
     extend_mode = "min" if ff.min() < vmin else "neither"
@@ -257,7 +277,7 @@ def make_plot(out_path, ff, mismatches, mm_target, inj_data, bank_data, all_keys
     ff_sorted = np.sort(ff)
     cdf = np.arange(1, len(ff_sorted) + 1) / len(ff_sorted)
     ax.plot(ff_sorted, cdf, color="#126782", lw=2.0, label="Injections CDF")
-    ax.axvline(mm_target, color="#c1121f", ls="--", lw=1.6, label=f"Target MM = {mm_target:.2f}")
+    ax.axvline(mm_target, color="#c1121f", ls="--", lw=1.6, label=rf"Target $\mathrm{{MM}} = {mm_label}$")
     xlo = max(0.0, min(float(np.percentile(ff_sorted, 1)), mm_target - 0.03) - 0.005)
     ax.axvspan(xlo, mm_target, color="#c1121f", alpha=0.07)
     n_clipped = int(np.sum(ff_sorted < xlo))
@@ -267,9 +287,9 @@ def make_plot(out_path, ff, mismatches, mm_target, inj_data, bank_data, all_keys
             transform=ax.transAxes, fontsize=8, color="#7f1d1d",
             bbox=dict(boxstyle="round,pad=0.25", fc="#fff5f5", ec="#c1121f", alpha=0.9),
         )
-    ax.set_xlabel("Fitting factor (FF)")
+    ax.set_xlabel(r"Fitting factor ($\mathrm{FF}$)")
     ax.set_ylabel("Cumulative fraction")
-    ax.set_title(f"Fitting Factor CDF ({frac_below:.1f}% < {mm_target:.2f})")
+    ax.set_title(rf"Fitting Factor CDF (${frac_below:.1f}\% < {mm_label}$)")
     ax.set_ylim(0, 1.02)
     ax.set_xlim(xlo, 1.002)
     ax.grid(alpha=0.25)
@@ -280,11 +300,11 @@ def make_plot(out_path, ff, mismatches, mm_target, inj_data, bank_data, all_keys
     mm_pos = np.sort(np.clip(mismatches, 1e-6, 1.0))
     ax.plot(mm_pos, cdf, color="#cc541e", lw=2.0, label="Mismatch CDF")
     ax.axvline(1.0 - mm_target, color="#c1121f", ls="--", lw=1.6,
-               label=f"1 - MM = {1.0 - mm_target:.2f}")
+               label=rf"$1 - \mathrm{{MM}} = {1.0 - mm_target:.2f}$")
     ax.set_xscale("log")
-    ax.set_xlabel("Mismatch (1 - FF)")
+    ax.set_xlabel(r"Mismatch ($1 - \mathrm{FF}$)")
     ax.set_ylabel("Cumulative fraction")
-    ax.set_title(f"Mismatch CDF (median = {np.median(mismatches):.4f})")
+    ax.set_title(rf"Mismatch CDF (median $= {np.median(mismatches):.4f}$)")
     ax.set_ylim(0, 1.02)
     ax.grid(which="both", alpha=0.25)
     ax.legend(loc="upper left", frameon=True, fontsize=8.5)
@@ -299,7 +319,7 @@ def make_plot(out_path, ff, mismatches, mm_target, inj_data, bank_data, all_keys
             ax_obj.scatter(
                 inj_data[xk][below], inj_data[yk][below],
                 facecolors="none", edgecolors="#c1121f", s=48, linewidths=1.1,
-                label=f"FF < {mm_target:.2f} ({int(below.sum())})",
+                label=rf"$\mathrm{{FF}} < {mm_label}$ ({int(below.sum())})",
             )
         if xk in bank_data and yk in bank_data:
             ax_obj.scatter(
@@ -308,9 +328,9 @@ def make_plot(out_path, ff, mismatches, mm_target, inj_data, bank_data, all_keys
                 linewidths=0.9, zorder=5, label=f"Templates ({n_templates})",
             )
         cbar = fig.colorbar(sc, ax=ax_obj, pad=0.02, extend=extend_mode)
-        cbar.set_label("Fitting factor")
-        ax_obj.set_xlabel(xk)
-        ax_obj.set_ylabel(yk)
+        cbar.set_label(r"Fitting factor ($\mathrm{FF}$)")
+        ax_obj.set_xlabel(latex_axis.get(xk, xk))
+        ax_obj.set_ylabel(latex_axis.get(yk, yk))
         ax_obj.set_title(title)
         ax_obj.grid(alpha=0.2)
         ax_obj.legend(
@@ -320,16 +340,24 @@ def make_plot(out_path, ff, mismatches, mm_target, inj_data, bank_data, all_keys
 
     # Panel (0, 2): Primary scatter — (h_hyp, j_hyp) when available
     if "h_hyp" in inj_data and "j_hyp" in inj_data:
-        _draw_2d_panel(axes[0, 2], "h_hyp", "j_hyp", "Effectualness in (h_hyp, j_hyp)")
+        _draw_2d_panel(
+            axes[0, 2], "h_hyp", "j_hyp",
+            rf"Effectualness in ({latex_names['h_hyp']}, {latex_names['j_hyp']})",
+        )
     elif len(all_keys) >= 2:
-        _draw_2d_panel(axes[0, 2], all_keys[0], all_keys[1], f"Effectualness in ({all_keys[0]}, {all_keys[1]})")
+        k0, k1 = all_keys[0], all_keys[1]
+        _draw_2d_panel(
+            axes[0, 2], k0, k1,
+            f"Effectualness in ({latex_names.get(k0, k0)}, {latex_names.get(k1, k1)})",
+        )
     elif len(all_keys) == 1:
         ax = axes[0, 2]
-        ax.scatter(inj_data[all_keys[0]], ff, color="#126782", s=20, alpha=0.8)
+        k0 = all_keys[0]
+        ax.scatter(inj_data[k0], ff, color="#126782", s=20, alpha=0.8)
         ax.axhline(mm_target, color="#c1121f", ls="--", lw=1.6)
-        ax.set_xlabel(all_keys[0])
-        ax.set_ylabel("Fitting factor")
-        ax.set_title(f"FF vs {all_keys[0]}")
+        ax.set_xlabel(latex_axis.get(k0, k0))
+        ax.set_ylabel(r"Fitting factor ($\mathrm{FF}$)")
+        ax.set_title(f"$\\mathrm{{FF}}$ vs {latex_names.get(k0, k0)}")
         ax.grid(alpha=0.25)
 
     # Optional Row 2: extra parameter projections for 4D+ / transformed configs
@@ -346,15 +374,20 @@ def make_plot(out_path, ff, mismatches, mm_target, inj_data, bank_data, all_keys
                 ax.scatter(inj_data[xk], ff, color="#126782", s=16, alpha=0.65, label="Injections")
                 if np.any(below):
                     ax.scatter(inj_data[xk][below], ff[below], color="#c1121f", s=20, alpha=0.85,
-                               label=f"FF < {mm_target:.2f}")
-                ax.axhline(mm_target, color="#c1121f", ls="--", lw=1.5, label=f"MM = {mm_target:.2f}")
+                               label=rf"$\mathrm{{FF}} < {mm_label}$")
+                ax.axhline(mm_target, color="#c1121f", ls="--", lw=1.5, label=rf"$\mathrm{{MM}} = {mm_label}$")
                 if xk in bank_data:
                     for val in bank_data[xk]:
                         ax.axvline(val, color="#6c757d", ls=":", lw=0.7, alpha=0.45)
-                ax.set_xlabel(xk)
-                ax.set_ylabel("Fitting factor")
+                ax.set_xlabel(latex_axis.get(xk, xk))
+                ax.set_ylabel(r"Fitting factor ($\mathrm{FF}$)")
                 ax.set_title(title)
-                ax.set_ylim(max(0.0, float(ff.min()) - 0.03), 1.01)
+                y_lo = max(0.0, float(ff.min()) - 0.03)
+                y_hi = 1.01
+                ax.set_ylim(y_lo, y_hi)
+                # Keep top headroom above 1.0 while hiding ticks > 1.0 (e.g., 1.01)
+                ax.set_yticks([t for t in ax.get_yticks() if y_lo - 1e-9 <= t <= 1.0 + 1e-9])
+                ax.set_ylim(y_lo, y_hi)
                 ax.grid(alpha=0.25)
                 ax.legend(loc="lower right", frameon=True, fontsize=8)
 
