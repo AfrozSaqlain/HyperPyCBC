@@ -2,4 +2,5 @@
 tmp/
 docs/
 *.hdf
+*.gwf
 __pycache__/
