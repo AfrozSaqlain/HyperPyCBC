@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Inspect single-detector H1 triggers from `pycbc_inspiral`, correct trigger
-timestamps using each template's FilterBank peak offset, check GWOSC DQ flags
-and autogates, print ranked summaries, and produce diagnostic + Q-scan plots.
+"""Inspect single-detector triggers from `pycbc_inspiral` (H1, L1, V1, etc.),
+correct trigger timestamps using each template's FilterBank peak offset, check
+GWOSC DQ flags and autogates, print ranked summaries, and produce diagnostic +
+Q-scan plots.
 """
 
 import argparse
@@ -71,21 +72,31 @@ def main():
     ap.add_argument("--bank", required=True)
     ap.add_argument("--gwf", required=True)
     ap.add_argument("--channel", default="H1:GWOSC-4KHZ_R1_STRAIN")
-    ap.add_argument("--dq-channel", default="H1:GWOSC-4KHZ_R1_DQMASK")
+    ap.add_argument(
+        "--dq-channel", default=None,
+        help="GWOSC DQMASK channel (default: <IFO>:GWOSC-4KHZ_R1_DQMASK).",
+    )
+    ap.add_argument(
+        "--ifo", default=None,
+        help="Detector prefix such as H1 or L1 (default: inferred from --channel).",
+    )
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--n-qscans", type=int, default=4)
     ap.add_argument("--sample-rate", type=float, default=2048.0)
     ap.add_argument("--low-frequency-cutoff", type=float, default=20.0)
     args = ap.parse_args()
 
+    ifo = args.ifo or args.channel.split(":")[0]
+    dq_channel = args.dq_channel or f"{ifo}:GWOSC-4KHZ_R1_DQMASK"
+
     os.makedirs(args.out_dir, exist_ok=True)
     tmpl_rows, hash_to_idx, fb = get_template_table_and_offsets(
         args.bank, sr=args.sample_rate, f_low=args.low_frequency_cutoff, duration=4.0,
     )
-    bad_dq, gwf_start, gwf_dur = load_dq_bad_times(args.gwf, args.dq_channel)
+    bad_dq, gwf_start, gwf_dur = load_dq_bad_times(args.gwf, dq_channel)
 
     with h5py.File(args.trigs, "r") as f:
-        g = f["H1"]
+        g = f[ifo]
         snr = g["snr"][:]
         chisq = g["chisq"][:]
         dof = g["chisq_dof"][:]
@@ -105,8 +116,8 @@ def main():
         gate_times = np.array([])
         if "gating" in g and "auto" in g["gating"] and "time" in g["gating"]["auto"]:
             gate_times = g["gating"]["auto"]["time"][:]
-        elif "gating" in g and "H1" in g["gating"] and "time" in g["gating"]["H1"]:
-            gate_times = g["gating"]["H1"]["time"][:]
+        elif "gating" in g and ifo in g["gating"] and "time" in g["gating"][ifo]:
+            gate_times = g["gating"][ifo]["time"][:]
         elif "gating" in g and "time" in g["gating"]:
             gate_times = g["gating"]["time"][:]
 
@@ -125,7 +136,7 @@ def main():
             if np.any(np.abs(bad_t_arr - tp) <= 2.0):
                 near_bad_dq[i] = True
 
-    print(f"=== O4a H1 Hyperbolic Search Summary ===")
+    print(f"=== O4a {ifo} Hyperbolic Search Summary ===")
     print(f"Triggers HDF5   : {args.trigs}")
     print(f"Frame window    : [{gwf_start}, {gwf_start + gwf_dur}] ({gwf_dur} s)")
     print(f"Analyzed window : [{win_start:.0f}, {win_end:.0f}] (total analyzed = {analyzed_dur:.1f} s)")
@@ -251,11 +262,11 @@ def main():
     ax.grid(axis="y", alpha=0.22)
 
     fig.suptitle(
-        f"O4a H1 Hyperbolic Search — GPS [{gwf_start}, {gwf_start + gwf_dur}] ({analyzed_dur:.0f} s analyzed)",
+        f"O4a {ifo} Hyperbolic Search — GPS [{gwf_start}, {gwf_start + gwf_dur}] ({analyzed_dur:.0f} s analyzed)",
         fontsize=13, fontweight="bold", y=0.99,
     )
     fig.tight_layout(rect=[0, 0, 1, 0.96])
-    sum_path = os.path.join(args.out_dir, "H1_O4a_summary.png")
+    sum_path = os.path.join(args.out_dir, f"{ifo}_O4a_summary.png")
     fig.savefig(sum_path, dpi=180, bbox_inches="tight")
     plt.close(fig)
     print(f"\nSaved summary plot : {sum_path}")
@@ -344,7 +355,7 @@ def main():
                 t_interp = -t_interp
             t_plot = t_interp / max(np.max(np.abs(t_interp)), 1e-30)
 
-            ax.plot(t_win, d_plot, color="#126782", lw=1.1, alpha=0.9, label="Whitened H1 [20–400 Hz]")
+            ax.plot(t_win, d_plot, color="#126782", lw=1.1, alpha=0.9, label=f"Whitened {ifo} [20–400 Hz]")
             ax.plot(t_win, t_plot, color="#cc541e", lw=1.3, ls="--", label=f"Template {ti} (shape)")
             ax.set_xlim(-0.25, 0.25)
             ax.set_xlabel(r"Time relative to $t_{\mathrm{peak}}$ [s]")
@@ -359,11 +370,11 @@ def main():
 
         fig_h = 3.2 * len(top_idxs) + 0.6
         fig.suptitle(
-            f"Top {len(top_idxs)} Distinct O4a H1 Candidates (ranked by newsnr, corrected peak time)",
+            f"Top {len(top_idxs)} Distinct O4a {ifo} Candidates (ranked by newsnr, corrected peak time)",
             fontsize=12.8, fontweight="bold", y=(fig_h - 0.12) / fig_h,
         )
         fig.tight_layout(rect=[0, 0, 1, (fig_h - 0.45) / fig_h])
-        q_path = os.path.join(args.out_dir, "H1_O4a_top_qscans.png")
+        q_path = os.path.join(args.out_dir, f"{ifo}_O4a_top_qscans.png")
         fig.savefig(q_path, dpi=180, bbox_inches="tight")
         plt.close(fig)
         print(f"Saved Q-scan plot  : {q_path}")

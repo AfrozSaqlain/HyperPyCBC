@@ -5,7 +5,7 @@ set -euo pipefail
 # encounters (works for H1, L1, V1, etc.).
 #
 # Usage:
-#   ./configs/run_search_h1.sh \
+#   ./configs/run_search.sh \
 #     --bank-file banks/hyperbolic_bank_mm097.hdf \
 #     --frame-file data/H-H1_GWOSC_O4a_4KHZ_R1-1387458560-4096.gwf \
 #     --channel H1:GWOSC-4KHZ_R1_STRAIN \
@@ -14,7 +14,7 @@ set -euo pipefail
 #     --output-file search/H1_O4a_1387458560_4096_hyperbolic_trigs.hdf
 #
 # L1 example:
-#   ./configs/run_search_h1.sh \
+#   ./configs/run_search.sh \
 #     --bank-file banks/hyperbolic_bank_mm097.hdf \
 #     --frame-file data/L-L1_GWOSC_O4a_4KHZ_R1-1387458560-4096.gwf \
 #     --channel L1:GWOSC-4KHZ_R1_STRAIN \

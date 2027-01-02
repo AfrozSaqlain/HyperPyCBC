@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Inject known hyperbolic waveforms into a short real O4a H1 segment, run
+"""Inject known hyperbolic waveforms into a short real O4a strain segment, run
 `pycbc_inspiral`, and calibrate:
   1. Exact trigger `end_time` vs true waveform peak GPS time (per template).
   2. Recovered SNR, power-chisq, and newsnr across --chisq-bins values.
@@ -90,6 +90,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--gwf", required=True)
     ap.add_argument("--channel", default="H1:GWOSC-4KHZ_R1_STRAIN")
+    ap.add_argument("--ifo", default=None, help="Detector prefix (default: inferred from --channel).")
     ap.add_argument("--bank", required=True)
     ap.add_argument("--gps-start", type=int, default=1387458560)
     ap.add_argument("--seg-len", type=int, default=256)
@@ -97,6 +98,7 @@ def main():
     ap.add_argument("--autogating", type=float, default=100.0)
     args = ap.parse_args()
 
+    ifo = args.ifo or args.channel.split(":")[0]
     gps_start = args.gps_start
     # pad_data=8 on each side => read [start, start + seg_len + 16]
     read_end = gps_start + args.seg_len + 16
@@ -149,9 +151,9 @@ def main():
             run_inspiral(inj_gwf, args.channel, args.bank, out_hdf, gps_start + 8, read_end - 8, cb, args.autogating)
             print(f"\n=== Injection Recovery (chisq_bins={cb}, autogating={args.autogating}) ===")
             with h5py.File(out_hdf, "r") as f:
-                g = f["H1"]
+                g = f[ifo]
                 if cb == chisq_list[0]:
-                    print("  HDF5 H1 keys:", list(g.keys()))
+                    print(f"  HDF5 {ifo} keys:", list(g.keys()))
                 if "snr" not in g or len(g["snr"]) == 0:
                     print("  No triggers!")
                     continue
